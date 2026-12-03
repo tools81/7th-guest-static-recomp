@@ -1,0 +1,4 @@
+1107fc  # AV-movie loader: record (EOR) callback (lea'd, no prologue)
+10e8c2  # MV event handler (lea'd, no prologue)
+10f170  # audio_srv (buffered audio service, via signal table)
+10f244  # srv_eof

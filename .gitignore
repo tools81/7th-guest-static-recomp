@@ -1,0 +1,28 @@
+# The game's data and code are never committed: users supply their own disc.
+rom/
+extracted/
+gen/
+*.bin
+*.cue
+*.chd
+*.iso
+
+# build output and packages
+build/
+dist/
+*.exe
+*.obj
+*.pdb
+
+# runtime output
+saves/
+*.sav
+*.bmp
+*.wav
+ramdump.bin
+t7g.ini
+
+# tools
+__pycache__/
+*.pyc
+.vs/

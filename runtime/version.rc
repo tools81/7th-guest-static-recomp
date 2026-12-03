@@ -1,0 +1,33 @@
+/* Version information shown in Explorer's file properties. APP_VERSION_* come
+   from CMakeLists.txt (project VERSION). */
+#include <winver.h>
+
+#ifndef APP_VERSION_MAJOR
+#define APP_VERSION_MAJOR 0
+#define APP_VERSION_MINOR 0
+#define APP_VERSION_PATCH 0
+#define APP_VERSION_STR "0.0.0"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_VERSION_PATCH, 0
+PRODUCTVERSION APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_VERSION_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "The 7th Guest (CD-i) static recompilation"
+            VALUE "ProductName", "The 7th Guest CD-i Recomp"
+            VALUE "FileVersion", APP_VERSION_STR
+            VALUE "ProductVersion", APP_VERSION_STR
+            VALUE "OriginalFilename", "t7g.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

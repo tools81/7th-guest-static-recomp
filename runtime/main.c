@@ -1,0 +1,152 @@
+/* Entry point: load the disc, set up the HLE OS and run the recompiled game. */
+#include "recomp.h"
+#include "runtime.h"
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include "find_image.inc"
+#include "snapshot.h"
+#include "game_config.h"
+
+int64_t g_cpu_hz = CPU_HZ_DEFAULT;
+
+int log_level = 1;
+static FILE *logfp;
+extern int g_headless, g_dump_frames, g_max_frames;
+
+void logf_(int lvl, const char *fmt, ...) {
+    extern int g_log_mute;
+    (void)lvl;
+    if (g_log_mute) return;     /* speculative (run-ahead) field */
+    va_list ap;
+    char buf[1024];
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "%s\n", buf);
+    if (logfp) { fprintf(logfp, "%s\n", buf); fflush(logfp); }
+}
+
+void fatal(const char *fmt, ...) {
+    va_list ap;
+    char buf[1024];
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    logf_(0, "FATAL: %s", buf);
+    logf_(0, "  pc=%06x d=%08x %08x %08x %08x %08x %08x %08x %08x", m68k.pc,
+          D(0), D(1), D(2), D(3), D(4), D(5), D(6), D(7));
+    logf_(0, "  a=%08x %08x %08x %08x %08x %08x %08x %08x",
+          A(0), A(1), A(2), A(3), A(4), A(5), A(6), A(7));
+    /* crude 68k stack backtrace: print code addresses found on the stack */
+    for (int i = 0; i < 64; i++) {
+        uint32_t v = RL(A(7) + i * 4);
+        if (v >= recomp_code_lo && v < recomp_code_hi)
+            logf_(0, "  stack+%03x: %06x (%s)", i * 4, v, func_name(v));
+    }
+    {
+        char rp[600];
+        snprintf(rp, sizeof rp, "%s/ramdump.bin", g_data_dir);
+        FILE *rf = fopen(rp, "wb");
+        if (rf) { fwrite(RAM, 1, MEM_SIZE, rf); fclose(rf); }
+    }
+#ifdef _WIN32
+    if (!g_headless) {
+        MessageBoxA(NULL, buf, "Recomp fatal error", MB_ICONERROR);
+    }
+#endif
+    exit(1);
+}
+
+static int file_exists(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (f) { fclose(f); return 1; }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *img_arg = NULL;
+    int no_update = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--headless")) g_headless = 1;
+        else if (!strcmp(argv[i], "--trace")) log_level = 2;
+        else if (!strcmp(argv[i], "--trace3")) log_level = 3;
+        else if (!strcmp(argv[i], "--dump") && i + 1 < argc) g_dump_frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) g_max_frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--aspect") || !strcmp(argv[i], "--filter") || !strcmp(argv[i], "--size")) {
+            extern void host_video_option(const char *, const char *);
+            if (i + 1 < argc) { host_video_option(argv[i], argv[i + 1]); i++; }
+        }
+        else if (!strcmp(argv[i], "--fullscreen") || !strcmp(argv[i], "--windowed") || !strcmp(argv[i], "--gdi")) {
+            extern void host_video_option(const char *, const char *);
+            host_video_option(argv[i], NULL);
+        }
+        else if (!strcmp(argv[i], "--cpu-mhz") && i + 1 < argc) g_cpu_hz = (int64_t)(atof(argv[++i]) * 1e6);
+        else if (!strcmp(argv[i], "--interp")) { extern int g_interp_all; g_interp_all = 1; }
+        else if (!strcmp(argv[i], "--fuzz") && i + 1 < argc) { extern int g_fuzz; g_fuzz = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--wav") && i + 1 < argc) { extern void host_wav_open(const char *); host_wav_open(argv[++i]); }
+        else if (!strcmp(argv[i], "--script") && i + 1 < argc) { extern void host_set_script(const char *); host_set_script(argv[++i]); }
+        else if (!strcmp(argv[i], "--saves") && i + 1 < argc) saves_arg = argv[++i];
+        else if (!strcmp(argv[i], "--no-update")) no_update = 1;
+        else if (!strcmp(argv[i], "--update-yes")) { extern int g_update_yes; g_update_yes = 1; }
+        else if (!strcmp(argv[i], "--gpu-shot") && i + 1 < argc) { extern int g_gpu_shot; g_gpu_shot = atoi(argv[++i]); }
+        else if (!strcmp(argv[i], "--portable")) { /* always portable: everything is kept next to the program */ }
+        else if (!strcmp(argv[i], "--runahead") && i + 1 < argc) { extern int g_runahead_cli; g_runahead_cli = atoi(argv[++i]); }
+        else img_arg = argv[i];
+    }
+    init_exe_dir();
+    setup_data_dir();
+    {
+        char lp[600];
+        snprintf(lp, sizeof lp, "%s/recomp.log", g_data_dir);
+        logfp = fopen(lp, "w");
+    }
+    ini_init();
+    {
+        extern const char *app_version(void);
+        LOG(GAME_TITLE " recomp %s", app_version());
+    }
+    char cfg[16];
+    if (!g_headless && !no_update && !(ini_get("update_check", cfg, sizeof cfg) == 0 && cfg[0] == '0')) {
+        extern void update_check(const char *exe_dir, const char *exe_path);
+        char exe_path[512];
+        GetModuleFileNameA(NULL, exe_path, sizeof exe_path);
+        update_check(exe_dir, exe_path);
+    }
+    char img[1024];
+    while (find_image(img_arg, img, sizeof img)) {
+        extern int host_pick_folder(const char *title, char *out, size_t n);
+        char dir[600];
+        if (g_headless || img_arg ||
+            host_pick_folder("Select the folder that holds your " GAME_TITLE " disc image (.cue and .bin)", dir, sizeof dir))
+            fatal("Could not find the " GAME_TITLE " disc image.\n\n"
+                  "Put the .bin/.cue in a 'rom' folder next to the program, set rom=<folder> in the .ini file next to it, "
+                  "or pass the path to the .cue or .bin as an argument.");
+        char probe[1024];
+        if (!image_from_path(dir, probe, sizeof probe)) ini_set("rom", dir);
+        else MessageBoxA(NULL, "No CD-i disc image (.bin with a .cue) was found in that folder.", GAME_TITLE, MB_ICONWARNING);
+    }
+    LOG("disc image: %s", img);
+    if (disc_open(img)) fatal("failed to open disc image %s", img);
+
+    RAM = (uint8_t *)emu_calloc(MEM_SIZE + 16, 1);   /* on the snapshot heap */
+    cpu_init();
+    os9_init();
+    host_init();
+    video_init();
+    audio_init();
+    cdfm_init();
+    fmv_init();
+    sched_init();
+
+    const DiscFile *df = disc_find(MAIN_MODULE);
+    if (!df) fatal("program module '%s' not found on the disc (is this the right game?)", MAIN_MODULE);
+    uint8_t *mod; uint32_t len;
+    disc_read_file(df, &mod, &len);
+    os9_load_main_module(mod, len);
+    free(mod);
+    sched_init();
+
+    cpu_run();
+    return 0;
+}
